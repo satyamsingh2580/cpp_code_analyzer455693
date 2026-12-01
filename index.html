@@ -302,6 +302,45 @@
       color: var(--cyan-bright);
     }
 
+    .section-meta-right {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+    }
+
+    .lang-select {
+      appearance: none;
+      -webkit-appearance: none;
+      background-color: rgba(15, 23, 42, 0.85);
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2338bdf8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 0.6rem center;
+      color: #e2e8f0;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      font-weight: 600;
+      letter-spacing: 0.4px;
+      padding: 0.3rem 1.85rem 0.3rem 0.65rem;
+      border-radius: 6px;
+      border: 1px solid rgba(56, 189, 248, 0.38);
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.12);
+      cursor: pointer;
+      outline: none;
+      transition: border-color 0.2s, box-shadow 0.2s, background-color 0.2s;
+    }
+
+    .lang-select:hover,
+    .lang-select:focus {
+      border-color: var(--cyan-bright);
+      box-shadow: 0 0 14px rgba(56, 189, 248, 0.28);
+      background-color: rgba(15, 23, 42, 0.98);
+    }
+
+    .lang-select option {
+      background: #0f172a;
+      color: #e2e8f0;
+    }
+
     .editor-wrapper {
       position: relative;
       background: var(--bg-editor);
@@ -893,7 +932,7 @@
         <span>MULTI-TIER CASCADE ACTIVE</span>
       </div>
       <div class="telemetry-chip">
-        <span>ENGINE: C++17 / O3</span>
+        <span id="engineStatusChip">ENGINE: C++17 / O3</span>
       </div>
     </div>
   </header>
@@ -939,12 +978,23 @@
         </div>
       </div>
 
-      <!-- User C++ Code -->
+      <!-- User Code Implementation -->
       <div class="input-section">
         <div class="section-meta">
-          <span>02 // User C++ Implementation</span>
-          <span class="indicator" id="codeLineCount">0 lines</span>
-          <button class="clear-btn" id="clearCodeBtn" title="Clear User C++ Implementation">✖</button>
+          <span>02 // User Code Implementation</span>
+          <div class="section-meta-right">
+            <select id="languageSelect" class="lang-select" aria-label="Programming Language">
+              <option value="C++" selected>C++ (C++17)</option>
+              <option value="Python 3">Python 3</option>
+              <option value="Java">Java</option>
+              <option value="JavaScript">JavaScript</option>
+              <option value="C">C</option>
+              <option value="Go">Go</option>
+              <option value="Rust">Rust</option>
+            </select>
+            <span class="indicator" id="codeLineCount">0 lines</span>
+            <button class="clear-btn" id="clearCodeBtn" title="Clear User Code Implementation">✖</button>
+          </div>
         </div>
         <div class="editor-wrapper">
           <div class="editor-bar">
@@ -953,7 +1003,7 @@
               <div class="editor-dot"></div>
               <div class="editor-dot"></div>
             </div>
-            <span>solution.cpp [ISO C++17]</span>
+            <span id="editorFilenameBadge">solution.cpp [ISO C++17]</span>
           </div>
           <textarea id="userCode" spellcheck="false" placeholder="#include <bits/stdc++.h>&#10;using namespace std;&#10;&#10;class Solution {&#10;public:&#10;    // Paste your C++ code here...&#10;};"></textarea>
         </div>
@@ -986,7 +1036,7 @@
       <div class="empty-cockpit" id="emptyState">
         <div class="radar-grid">🎯</div>
         <h3>Telemetry System Idle</h3>
-        <p>Enter your problem statement and C++ code on the left console, then click <strong>Execute Multi-Tier Optimization</strong> to analyze Big-O complexity and generate an optimal solution.</p>
+        <p>Enter your problem statement and code on the left console, then click <strong>Execute Multi-Tier Optimization</strong> to analyze Big-O complexity and generate an optimal solution.</p>
       </div>
 
       <!-- 2. Active Pulse / Loading State -->
@@ -1036,17 +1086,17 @@
           <ul class="inefficiency-list" id="inefficiencies"></ul>
         </div>
 
-        <!-- Dynamic Card 2: Optimal C++ Solution (Deep Green to Black) -->
+        <!-- Dynamic Card 2: Optimal Solution (Deep Green to Black) -->
         <div class="result-card theme-optimal" id="cardOptimalCode">
           <div class="card-topbar">
             <div class="card-heading">
-              <span>★</span> Optimal Production-Ready C++ Solution
+              <span>★</span> <span id="optimalHeadingText">Optimal Production-Ready C++ Solution</span>
             </div>
             <span class="card-badge">PEAK PERFORMANCE</span>
           </div>
           <div class="code-viewport">
             <div class="code-toolbar">
-              <span>optimal_solution.cpp &middot; C++17 O(1) / O(N) optimized</span>
+              <span id="optimalFilenameBadge">optimal_solution.cpp &middot; C++17 O(1) / O(N) optimized</span>
               <button class="copy-btn" id="copyCodeBtn" onclick="copyOptimalCode()">📋 Copy Code</button>
             </div>
             <pre><code id="optimalCode"></code></pre>
@@ -1097,8 +1147,75 @@
     const emptyState = document.getElementById('emptyState');
     const errorCard  = document.getElementById('errorCard');
 
-    const descInput  = document.getElementById('problemDesc');
-    const codeInput  = document.getElementById('userCode');
+    const descInput      = document.getElementById('problemDesc');
+    const codeInput      = document.getElementById('userCode');
+    const languageSelect = document.getElementById('languageSelect');
+
+    const LANG_CONFIG = {
+      'C++': {
+        engine: 'ENGINE: C++17 / O3',
+        editorBadge: 'solution.cpp [ISO C++17]',
+        outputTitle: 'Optimal Production-Ready C++ Solution',
+        outputBadge: 'optimal_solution.cpp · C++17 optimized',
+        placeholder: '#include <bits/stdc++.h>\nusing namespace std;\n\nclass Solution {\npublic:\n    // Paste your C++ code here...\n};'
+      },
+      'Python 3': {
+        engine: 'ENGINE: PYTHON 3',
+        editorBadge: 'solution.py [Python 3]',
+        outputTitle: 'Optimal Production-Ready Python 3 Solution',
+        outputBadge: 'optimal_solution.py · Python 3 optimized',
+        placeholder: 'class Solution:\n    def solve(self, nums):\n        # Paste your Python 3 code here...\n        pass'
+      },
+      'Java': {
+        engine: 'ENGINE: JAVA 17',
+        editorBadge: 'Solution.java [Java]',
+        outputTitle: 'Optimal Production-Ready Java Solution',
+        outputBadge: 'OptimalSolution.java · Java optimized',
+        placeholder: 'class Solution {\n    public int[] solve(int[] nums) {\n        // Paste your Java code here...\n    }\n}'
+      },
+      'JavaScript': {
+        engine: 'ENGINE: JAVASCRIPT (ES2022)',
+        editorBadge: 'solution.js [JavaScript]',
+        outputTitle: 'Optimal Production-Ready JavaScript Solution',
+        outputBadge: 'optimal_solution.js · JavaScript optimized',
+        placeholder: '/**\n * @param {number[]} nums\n */\nvar solve = function(nums) {\n    // Paste your JavaScript code here...\n};'
+      },
+      'C': {
+        engine: 'ENGINE: C11 / O3',
+        editorBadge: 'solution.c [ISO C11]',
+        outputTitle: 'Optimal Production-Ready C Solution',
+        outputBadge: 'optimal_solution.c · C11 optimized',
+        placeholder: '#include <stdio.h>\n#include <stdlib.h>\n\nint* solve(int* nums, int numsSize) {\n    // Paste your C code here...\n}'
+      },
+      'Go': {
+        engine: 'ENGINE: GO 1.22',
+        editorBadge: 'main.go [Go]',
+        outputTitle: 'Optimal Production-Ready Go Solution',
+        outputBadge: 'optimal_main.go · Go optimized',
+        placeholder: 'package main\n\nfunc solve(nums []int) []int {\n    // Paste your Go code here...\n    return nil\n}'
+      },
+      'Rust': {
+        engine: 'ENGINE: RUST 2021',
+        editorBadge: 'main.rs [Rust]',
+        outputTitle: 'Optimal Production-Ready Rust Solution',
+        outputBadge: 'optimal_main.rs · Rust optimized',
+        placeholder: 'impl Solution {\n    pub fn solve(nums: Vec<i32>) -> Vec<i32> {\n        // Paste your Rust code here...\n        vec![]\n    }\n}'
+      }
+    };
+
+    function applyLanguageUI(lang) {
+      const cfg = LANG_CONFIG[lang] || LANG_CONFIG['C++'];
+      document.getElementById('engineStatusChip').textContent = cfg.engine;
+      document.getElementById('editorFilenameBadge').textContent = cfg.editorBadge;
+      document.getElementById('optimalHeadingText').textContent = cfg.outputTitle;
+      document.getElementById('optimalFilenameBadge').textContent = cfg.outputBadge;
+      codeInput.placeholder = cfg.placeholder;
+    }
+
+    languageSelect.addEventListener('change', () => {
+      applyLanguageUI(languageSelect.value);
+    });
+    applyLanguageUI(languageSelect.value);
 
     // Live telemetry counters
     descInput.addEventListener('input', () => {
@@ -1107,23 +1224,23 @@
     codeInput.addEventListener('input', () => {
       const lines = codeInput.value ? codeInput.value.split('\n').length : 0;
       document.getElementById('codeLineCount').textContent = `${lines} lines`;
+    });
 
-  // Clear button handlers
-  const clearDescBtn = document.getElementById('clearDescBtn');
-  if (clearDescBtn) {
-    clearDescBtn.addEventListener('click', () => {
-      descInput.value = '';
-      descInput.dispatchEvent(new Event('input'));
-    });
-  }
-  const clearCodeBtn = document.getElementById('clearCodeBtn');
-  if (clearCodeBtn) {
-    clearCodeBtn.addEventListener('click', () => {
-      codeInput.value = '';
-      codeInput.dispatchEvent(new Event('input'));
-    });
-  }
-    });
+    // Clear button handlers
+    const clearDescBtn = document.getElementById('clearDescBtn');
+    if (clearDescBtn) {
+      clearDescBtn.addEventListener('click', () => {
+        descInput.value = '';
+        descInput.dispatchEvent(new Event('input'));
+      });
+    }
+    const clearCodeBtn = document.getElementById('clearCodeBtn');
+    if (clearCodeBtn) {
+      clearCodeBtn.addEventListener('click', () => {
+        codeInput.value = '';
+        codeInput.dispatchEvent(new Event('input'));
+      });
+    }
 
     // Sample pre-loaders for rapid testing
     const SAMPLES = {
@@ -1143,6 +1260,8 @@
 
     function loadSample(key) {
       if (!SAMPLES[key]) return;
+      languageSelect.value = 'C++';
+      applyLanguageUI('C++');
       descInput.value = SAMPLES[key].desc;
       codeInput.value = SAMPLES[key].code;
       descInput.dispatchEvent(new Event('input'));
@@ -1153,9 +1272,10 @@
     btn.addEventListener('click', async () => {
       const problemDescription = descInput.value.trim();
       const userCode           = codeInput.value.trim();
+      const language           = languageSelect.value;
 
       if (!problemDescription || !userCode) {
-        showError('Please provide both the Problem Description and your C++ Code before executing optimization.');
+        showError('Please provide both the Problem Description and your Code before executing optimization.');
         return;
       }
 
@@ -1172,7 +1292,8 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             problem_description: problemDescription,
-            user_code: userCode
+            user_code: userCode,
+            language: language
           })
         });
 
@@ -1236,9 +1357,14 @@
         });
       }
 
-      // ── 2. Optimal C++ Code (Dynamic Green to Pitch Black Theme) ──
+      // ── 2. Optimal Code (Dynamic Green to Pitch Black Theme) ──
+      const activeLang = data.language || languageSelect.value;
+      const cfg = LANG_CONFIG[activeLang] || LANG_CONFIG['C++'];
+      document.getElementById('optimalHeadingText').textContent = cfg.outputTitle;
+      document.getElementById('optimalFilenameBadge').textContent = cfg.outputBadge;
+
       const codeElement = document.getElementById('optimalCode');
-      const optimalCode = data.optimal_cpp_code || '// Optimal solution not available';
+      const optimalCode = data.optimal_code || data.optimal_cpp_code || '// Optimal solution not available';
       // 1. Catch any double-escaped newlines from the JSON payload
       let rawCode = optimalCode.replace(/\\n/g, '\n');
       // 2. Sanitize HTML, then explicitly convert newlines to <br> and double-spaces to &nbsp;

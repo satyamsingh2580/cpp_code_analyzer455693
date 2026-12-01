@@ -43,6 +43,9 @@ GROQ_MODEL = "llama-3.1-8b-instant"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 OPENROUTER_MODEL = "meta-llama/llama-3.1-8b-instruct:free"
 
+# Per-tier HTTP timeout (seconds) so stalled tiers fail fast within Vercel's 60s limit
+TIER_TIMEOUT = 12
+
 # ---------------------------------------------------------------------------
 # Paths
 # ---------------------------------------------------------------------------
@@ -65,41 +68,87 @@ logger = logging.getLogger(__name__)
 app = Flask(__name__)
 
 # ---------------------------------------------------------------------------
-# System Prompt
+# System Prompt & Response Normalization
 # ---------------------------------------------------------------------------
-SYSTEM_PROMPT = """\
+def _build_system_prompt(language: str) -> str:
+    """Build the evaluation system prompt for the target programming language."""
+    lang = (language or "C++").strip() or "C++"
+    cpp_rule = ""
+    if lang.lower() in ("c++", "cpp", "c++17"):
+        cpp_rule = (
+            "\nCRITICAL: All generated C++ code must strictly adhere to the C++17 standard. "
+            "You are explicitly forbidden from using C++20 or C++23 features (such as <ranges>, "
+            "concepts, std::format, or modules). The output must compile flawlessly on "
+            "LeetCode's C++17 environment.\n"
+        )
+
+    return f"""\
 You are a rigorous LeetCode judge and algorithm optimization expert.
 
 The user will provide:
 1. A problem description.
-2. Their C++ solution code.
+2. Their {lang} solution code.
 
 Your task:
 - Analyze the problem description and classify its standard LeetCode difficulty as "easy", "medium", or "hard".
-- Analyse the code for correctness and efficiency.
+- Analyse the {lang} code for correctness and efficiency.
 - Identify every inefficiency.
-- Provide the optimal C++ solution.
-
-CRITICAL: All generated C++ code must strictly adhere to the C++17 standard. You are explicitly forbidden from using C++20 or C++23 features (such as <ranges>, concepts, std::format, or modules). The output must compile flawlessly on LeetCode's C++17 environment.
-
+- Provide the optimal, LeetCode/GFG-ready {lang} solution.
+{cpp_rule}
 CRITICAL FORMATTING RULE:
 You MUST respond with ONLY a single, valid JSON object with these exact keys:
 
-{
+{{
+  "language": "{lang}",
   "difficulty": "easy" | "medium" | "hard",
   "time_complexity": "<Big-O time complexity of the user's code>",
   "space_complexity": "<Big-O space complexity of the user's code>",
-  "inefficiencies_found": ["<list of identified inefficiencies>"],
-  "optimal_cpp_code": "<complete optimised C++ solution as a single string>",
-  "explanation": "<detailed explanation of improvements made>"
-}
+  "inefficiencies_found": ["<concise list of identified inefficiencies>"],
+  "optimal_code": "<complete optimised {lang} solution as a single string>",
+  "explanation": "<concise 2-4 sentence explanation of improvements made>"
+}}
 """
+
+
+def _strip_code_fences(raw_text: str) -> str:
+    """Strip surrounding markdown code fences if present."""
+    text = raw_text.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].startswith("```"):
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    return text
+
+
+def _normalize_result(result: dict, language: str) -> dict:
+    """Normalize schema keys, types, and code newlines across all LLM tiers."""
+    if not result.get("optimal_code") and result.get("optimal_cpp_code"):
+        result["optimal_code"] = result["optimal_cpp_code"]
+
+    if isinstance(result.get("inefficiencies_found"), str):
+        result["inefficiencies_found"] = [result["inefficiencies_found"]]
+    elif not isinstance(result.get("inefficiencies_found"), list):
+        result["inefficiencies_found"] = []
+
+    if isinstance(result.get("optimal_code"), str):
+        code = result["optimal_code"]
+        if "\\n" in code and "\n" not in code:
+            code = code.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", "    ")
+        result["optimal_code"] = code
+
+    diff = str(result.get("difficulty", "medium")).lower().strip()
+    result["difficulty"] = diff if diff in ("easy", "medium", "hard") else "medium"
+    result["language"] = str(result.get("language") or language).strip() or language
+    return result
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-def _extract_gemini_result(response_json: dict) -> dict:
+def _extract_gemini_result(response_json: dict, language: str = "C++") -> dict:
     """Extract and validate the structured JSON result from a Gemini response."""
     parts = (
         response_json.get("candidates", [{}])[0]
@@ -113,37 +162,14 @@ def _extract_gemini_result(response_json: dict) -> dict:
     if not raw_text:
         raise ValueError("Gemini response contained no text.")
 
-    if raw_text.startswith("```"):
-        lines = raw_text.splitlines()
-        if lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].startswith("```"):
-            lines = lines[:-1]
-        raw_text = "\n".join(lines).strip()
-
-    result = json.loads(raw_text)
-
-    if isinstance(result.get("inefficiencies_found"), str):
-        result["inefficiencies_found"] = [result["inefficiencies_found"]]
-    elif not isinstance(result.get("inefficiencies_found"), list):
-        result["inefficiencies_found"] = []
-
-    # Unescape literal newlines in optimal_cpp_code if double-escaped
-    if isinstance(result.get("optimal_cpp_code"), str):
-        code = result["optimal_cpp_code"]
-        if "\\n" in code and "\n" not in code:
-            code = code.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", "    ")
-        result["optimal_cpp_code"] = code
-
-    if "difficulty" not in result or result["difficulty"] not in ("easy", "medium", "hard"):
-        diff = str(result.get("difficulty", "medium")).lower().strip()
-        result["difficulty"] = diff if diff in ("easy", "medium", "hard") else "medium"
+    raw_text = _strip_code_fences(raw_text)
+    result = _normalize_result(json.loads(raw_text), language)
 
     required_keys = {
         "time_complexity",
         "space_complexity",
         "inefficiencies_found",
-        "optimal_cpp_code",
+        "optimal_code",
         "explanation",
     }
     missing = required_keys - result.keys()
@@ -153,52 +179,31 @@ def _extract_gemini_result(response_json: dict) -> dict:
     return result
 
 
-def _parse_chat_completion_content(content: str) -> dict:
+def _parse_chat_completion_content(content: str, language: str = "C++") -> dict:
     """Parse OpenAI/Groq/OpenRouter chat completion content into the required frontend JSON dictionary."""
-    raw_text = content.strip()
-    if raw_text.startswith("```"):
-        lines = raw_text.splitlines()
-        if lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].startswith("```"):
-            lines = lines[:-1]
-        raw_text = "\n".join(lines).strip()
+    raw_text = _strip_code_fences(content)
 
     try:
         result = json.loads(raw_text)
         if isinstance(result, dict):
-            if isinstance(result.get("inefficiencies_found"), str):
-                result["inefficiencies_found"] = [result["inefficiencies_found"]]
-            elif not isinstance(result.get("inefficiencies_found"), list):
-                result["inefficiencies_found"] = []
-
-            # Unescape literal newlines in optimal_cpp_code if double-escaped
-            if isinstance(result.get("optimal_cpp_code"), str):
-                code = result["optimal_cpp_code"]
-                if "\\n" in code and "\n" not in code:
-                    code = code.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", "    ")
-                result["optimal_cpp_code"] = code
-
-            if "difficulty" not in result or result["difficulty"] not in ("easy", "medium", "hard"):
-                diff = str(result.get("difficulty", "medium")).lower().strip()
-                result["difficulty"] = diff if diff in ("easy", "medium", "hard") else "medium"
-
+            result = _normalize_result(result, language)
             required_keys = {
                 "time_complexity",
                 "space_complexity",
                 "inefficiencies_found",
-                "optimal_cpp_code",
+                "optimal_code",
                 "explanation",
             }
             if required_keys.issubset(result.keys()):
                 return result
 
             return {
+                "language": result.get("language", language),
                 "difficulty": result.get("difficulty", "medium"),
                 "time_complexity": result.get("time_complexity", "O(N)"),
                 "space_complexity": result.get("space_complexity", "O(1)"),
                 "inefficiencies_found": result.get("inefficiencies_found", []),
-                "optimal_cpp_code": result.get("optimal_cpp_code", raw_text),
+                "optimal_code": result.get("optimal_code", raw_text),
                 "explanation": result.get(
                     "explanation", "Optimized solution generated via AI fallback."
                 ),
@@ -207,11 +212,12 @@ def _parse_chat_completion_content(content: str) -> dict:
         pass
 
     return {
+        "language": language,
         "difficulty": "medium",
         "time_complexity": "Optimized",
         "space_complexity": "Optimized",
         "inefficiencies_found": ["Optimized via AI fallback."],
-        "optimal_cpp_code": raw_text,
+        "optimal_code": raw_text,
         "explanation": "Optimized solution generated by AI fallback model.",
     }
 
@@ -233,20 +239,23 @@ def analyze_code():
 
     problem_description = (body.get("problem_description") or "").strip()
     user_code = (body.get("user_code") or "").strip()
+    language = (body.get("language") or "C++").strip() or "C++"
 
     if not problem_description or not user_code:
         return jsonify(
             {"detail": "Both 'problem_description' and 'user_code' are required."}
         ), 422
 
+    system_prompt = _build_system_prompt(language)
     user_message = (
+        f"### Target Language\n{language}\n\n"
         f"### Problem Description\n{problem_description}\n\n"
-        f"### User's C++ Code\n```cpp\n{user_code}\n```"
+        f"### User's {language} Code\n```\n{user_code}\n```"
     )
 
     # Common OpenAI-compatible message array
     chat_messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_message},
     ]
 
@@ -256,21 +265,23 @@ def analyze_code():
     gemini_payload = {
         "contents": [
             {
-                "parts": [{"text": SYSTEM_PROMPT + "\n\n" + user_message}]
+                "parts": [{"text": system_prompt + "\n\n" + user_message}]
             }
         ],
         "generationConfig": {
             "temperature": 0.2,
+            "maxOutputTokens": 2048,
             "responseMimeType": "application/json",
+            "thinkingConfig": {"thinkingBudget": 0},
         },
     }
 
     try:
         logger.info("Executing primary request to Gemini (%s)...", PRIMARY_MODEL)
-        gemini_resp = http_requests.post(GEMINI_URL, json=gemini_payload, timeout=60)
+        gemini_resp = http_requests.post(GEMINI_URL, json=gemini_payload, timeout=TIER_TIMEOUT)
         gemini_resp.raise_for_status()
 
-        result = _extract_gemini_result(gemini_resp.json())
+        result = _extract_gemini_result(gemini_resp.json(), language)
         logger.info("Primary Gemini model (%s) succeeded.", PRIMARY_MODEL)
         return jsonify(result)
 
@@ -301,13 +312,13 @@ def analyze_code():
             GITHUB_MODELS_URL,
             headers=github_headers,
             json=github_payload,
-            timeout=60,
+            timeout=TIER_TIMEOUT,
         )
         github_resp.raise_for_status()
 
         github_data = github_resp.json()
         gpt_content = github_data["choices"][0]["message"]["content"]
-        result = _parse_chat_completion_content(gpt_content)
+        result = _parse_chat_completion_content(gpt_content, language)
 
         logger.info("Secondary model (%s) succeeded.", FALLBACK_MODEL)
         return jsonify(result)
@@ -336,7 +347,7 @@ def analyze_code():
             GROQ_URL,
             headers=groq_headers,
             json=groq_payload,
-            timeout=60,
+            timeout=TIER_TIMEOUT,
         )
 
         # If llama-3.1-8b-instant returns 404 in this region, sub-fallback to active Groq model
@@ -347,14 +358,14 @@ def analyze_code():
                 GROQ_URL,
                 headers=groq_headers,
                 json=groq_payload,
-                timeout=60,
+                timeout=TIER_TIMEOUT,
             )
 
         groq_resp.raise_for_status()
 
         groq_data = groq_resp.json()
         groq_content = groq_data["choices"][0]["message"]["content"]
-        result = _parse_chat_completion_content(groq_content)
+        result = _parse_chat_completion_content(groq_content, language)
 
         logger.info("Tertiary model (Groq) succeeded.")
         return jsonify(result)
@@ -383,7 +394,7 @@ def analyze_code():
             OPENROUTER_URL,
             headers=openrouter_headers,
             json=openrouter_payload,
-            timeout=60,
+            timeout=TIER_TIMEOUT,
         )
 
         # If model is unavailable (404), sub-fallback to active free model
@@ -397,14 +408,14 @@ def analyze_code():
                 OPENROUTER_URL,
                 headers=openrouter_headers,
                 json=openrouter_payload,
-                timeout=60,
+                timeout=TIER_TIMEOUT,
             )
 
         openrouter_resp.raise_for_status()
 
         openrouter_data = openrouter_resp.json()
         openrouter_content = openrouter_data["choices"][0]["message"]["content"]
-        result = _parse_chat_completion_content(openrouter_content)
+        result = _parse_chat_completion_content(openrouter_content, language)
 
         logger.info("Quaternary model (OpenRouter) succeeded.")
         return jsonify(result)
